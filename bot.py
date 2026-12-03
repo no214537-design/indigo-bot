@@ -51,6 +51,7 @@ class IndigoClient:
         self.session = requests.Session()
         self.student_id = None
         self.last_error = ""
+        self.is_authenticated = False  # Флаг: вошли ли мы уже
         self.session.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
             "Accept": "application/json, text/plain, */*",
@@ -58,17 +59,24 @@ class IndigoClient:
             "Referer": "https://indigominsk.online/",
         })
 
-    def auth(self) -> bool:
+    def auth(self, force=False) -> bool:
+        # Если мы уже вошли, не спамим сервер повторным входом!
+        if self.is_authenticated and not force:
+            return True
+
         url = f"{self.BASE_URL}/auth/login"
         payload = {"role": "student", "login": self.login, "password": self.password}
         try:
             res = self.session.post(url, json=payload, timeout=10)
             if res.status_code == 200:
                 self.last_error = ""
+                self.is_authenticated = True
                 return True
+            self.is_authenticated = False
             self.last_error = f"Код {res.status_code}: {res.text}"
             return False
         except Exception as e:
+            self.is_authenticated = False
             self.last_error = f"Ошибка сети: {e}"
             return False
 
@@ -82,6 +90,8 @@ class IndigoClient:
                 if students:
                     self.student_id = students[0].get("id")
                 return data
+            if res.status_code == 401:
+                self.is_authenticated = False  # Сессия устарела, надо войти снова
             self.last_error = f"Ошибка state ({res.status_code}): {res.text}"
         except Exception as e:
             self.last_error = f"Ошибка сети state: {e}"
@@ -91,6 +101,8 @@ class IndigoClient:
         url = f"{self.BASE_URL}/bookings"
         try:
             res = self.session.post(url, json={"lessonId": lesson_id}, timeout=10)
+            if res.status_code == 401:
+                self.is_authenticated = False
             return res.status_code in [200, 201]
         except Exception as e:
             logging.error(f"Booking error: {e}")
