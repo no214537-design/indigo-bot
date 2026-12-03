@@ -12,7 +12,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 # ================= КОНФИГУРАЦИЯ =================
 BOT_TOKEN = "9040170477:AAE_LroAlicxHWxFiG7lJ2FKExYxZnmk8kI"
 INDIGO_LOGIN = "+375 (29) 627-42-65"
-INDIGO_PASSWORD = "ВАШ_НОВЫЙ_ПАРОЛЬ"  # Вставьте сюда ваш актуальный пароль
+INDIGO_PASSWORD = "691154"  # Вставьте сюда ваш актуальный пароль
 SETTINGS_FILE = "user_settings.json"
 # ================================================
 
