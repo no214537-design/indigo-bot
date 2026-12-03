@@ -1,16 +1,16 @@
+import os
 import asyncio
 import logging
 import requests
+from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 # ================= КОНФИГУРАЦИЯ =================
 BOT_TOKEN = "9040170477:AAE_LroAlicxHWxFiG7lJ2FKExYxZnmk8kI"
 INDIGO_LOGIN = "+375 (29) 627-42-65"
 INDIGO_PASSWORD = "691154"
-TARGET_CHAT_ID = None 
 # ================================================
 
 logging.basicConfig(level=logging.INFO)
@@ -61,30 +61,24 @@ class IndigoClient:
 client = IndigoClient(INDIGO_LOGIN, INDIGO_PASSWORD)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
-scheduler = AsyncIOScheduler()
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    user_id = message.from_user.id
-    logging.info(f"Ваш CHAT_ID: {user_id}")
     await message.answer(
-        f"🎨 Привет! Я бот для записи в школу Indigo.\n"
-        f"Твой Chat ID: `{user_id}`\n\n"
-        f"Команды:\n"
-        f"/schedule — посмотреть доступные уроки и записаться"
+        f"🎨 Бот работает на бесплатном сервере 24/7!\n\n"
+        f"Напиши /schedule чтобы увидеть расписание и записаться."
     )
 
 @dp.message(Command("schedule"))
 async def cmd_schedule(message: types.Message):
     await message.answer("🔄 Загружаю расписание с сайта...")
-    
     if not client.auth():
-        await message.answer("❌ Ошибка авторизации на сайте. Проверьте пароль.")
+        await message.answer("❌ Ошибка авторизации на сайте.")
         return
 
     data = client.get_state()
     if not data:
-        await message.answer("❌ Не удалось получить данные расписания.")
+        await message.answer("❌ Не удалось получить расписание.")
         return
 
     lessons = data.get("schedule") or data.get("lessons") or []
@@ -95,7 +89,7 @@ async def cmd_schedule(message: types.Message):
                 break
 
     if not lessons:
-        await message.answer("📋 На данный момент занятий в расписании не найдено.")
+        await message.answer("📋 Занятий в расписании пока нет.")
         return
 
     builder = InlineKeyboardBuilder()
@@ -116,18 +110,29 @@ async def cmd_schedule(message: types.Message):
 @dp.callback_query(F.data.startswith("book:"))
 async def process_booking(callback: types.CallbackQuery):
     lesson_id = callback.data.split(":")[1]
-    await callback.answer("Отправляю запрос на запись...")
-
+    await callback.answer("Записываю...")
     client.auth()
-    success = client.book(lesson_id)
-
-    if success:
-        await callback.message.answer(f"🎉 **Успех!** Вы успешно записаны на занятие `{lesson_id}`!")
+    if client.book(lesson_id):
+        await callback.message.answer(f"🎉 **Успех!** Записаны на `{lesson_id}`!")
     else:
-        await callback.message.answer(f"⚠️ Не удалось записаться на `{lesson_id}`. Возможно, закончились места.")
+        await callback.message.answer(f"⚠️ Не удалось записаться на `{lesson_id}`.")
+
+# Пустышка-сервер, чтобы Render дал бесплатный тариф
+async def handle_ping(request):
+    return web.Response(text="Bot is running!")
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get("/", handle_ping)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", 8080))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
 
 async def main():
-    print("🤖 Бот запущен! Нажмите Ctrl+C для остановки.")
+    await start_web_server()
+    print("🤖 Бот запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
