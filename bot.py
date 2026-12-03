@@ -1,7 +1,9 @@
 import os
+import json
 import asyncio
 import logging
 import requests
+from datetime import datetime, timedelta
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
@@ -10,10 +12,33 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 # ================= КОНФИГУРАЦИЯ =================
 BOT_TOKEN = "9040170477:AAE_LroAlicxHWxFiG7lJ2FKExYxZnmk8kI"
 INDIGO_LOGIN = "+375 (29) 627-42-65"
-INDIGO_PASSWORD = "691154"
+INDIGO_PASSWORD = "ВАШ_ПАРОЛЬ"  # Вставьте пароль от indigominsk.online
+SETTINGS_FILE = "user_settings.json"
 # ================================================
 
 logging.basicConfig(level=logging.INFO)
+
+# Популярные направления для автозаписи
+AVAILABLE_TOPICS = [
+    "Масло", "Акварель", "Графика", "Акрил", 
+    "Свободная тема", "Скетчинг", "Пастель", 
+    "Анатомия", "Портрет", "Колористика"
+]
+
+def load_settings():
+    if os.path.exists(SETTINGS_FILE):
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"auto_book": True, "favorites": ["Масло", "Акварель"], "chat_id": None}
+
+def save_settings(settings):
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(settings, f, ensure_ascii=False, indent=2)
+
+user_settings = load_settings()
 
 class IndigoClient:
     BASE_URL = "https://indigominsk.online/api"
@@ -22,6 +47,7 @@ class IndigoClient:
         self.login = login
         self.password = password
         self.session = requests.Session()
+        self.student_id = None
         self.session.headers.update({
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
             "Accept": "application/json, text/plain, */*",
@@ -44,7 +70,12 @@ class IndigoClient:
         try:
             res = self.session.get(url, timeout=10)
             if res.status_code == 200:
-                return res.json()
+                data = res.json()
+                # Извлекаем student_id пользователя
+                students = data.get("state", {}).get("students", [])
+                if students:
+                    self.student_id = students[0].get("id")
+                return data
         except Exception as e:
             logging.error(f"Get state error: {e}")
         return None
@@ -62,62 +93,240 @@ client = IndigoClient(INDIGO_LOGIN, INDIGO_PASSWORD)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
+# Дни недели на русском
+WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+# --- КОМАНДЫ БОТА ---
+
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
+    user_settings["chat_id"] = message.chat.id
+    save_settings(user_settings)
+    
+    keyboard = types.ReplyKeyboardMarkup(
+        keyboard=[
+            [types.KeyboardButton(text="📅 Сегодня"), types.KeyboardButton(text="🗓 На неделю")],
+            [types.KeyboardButton(text="🎨 Мои записи"), types.KeyboardButton(text="⚙️ Настройки автозаписи")]
+        ],
+        resize_keyboard=True
+    )
     await message.answer(
-        f"🎨 Бот работает на бесплатном сервере 24/7!\n\n"
-        f"Напиши /schedule чтобы увидеть расписание и записаться."
+        "👋 **Добро пожаловать в бот Indigo!**\n\n"
+        "Выберите нужное действие снизу на кнопках или командами:\n"
+        "• /today — уроки на сегодня\n"
+        "• /week — расписание на неделю\n"
+        "• /my — ваши активные записи\n"
+        "• /settings — выбрать любимые уроки для автозаписи",
+        reply_markup=keyboard,
+        parse_mode="Markdown"
     )
 
-@dp.message(Command("schedule"))
-async def cmd_schedule(message: types.Message):
-    await message.answer("🔄 Загружаю расписание с сайта...")
+@dp.message(F.text == "📅 Сегодня")
+@dp.message(Command("today"))
+async def cmd_today(message: types.Message):
+    await show_schedule(message, days_count=1, title="Расписание на сегодня")
+
+@dp.message(F.text == "🗓 На неделю")
+@dp.message(Command("week"))
+async def cmd_week(message: types.Message):
+    await show_schedule(message, days_count=7, title="Расписание на 7 дней")
+
+async def show_schedule(message: types.Message, days_count=7, title="Расписание"):
+    await message.answer("🔄 Загружаю актуальные слоты...")
     if not client.auth():
-        await message.answer("❌ Ошибка авторизации на сайте.")
+        await message.answer("❌ Ошибка входа в личный кабинет Indigo.")
+        return
+
+    data = client.get_state()
+    if not data or "state" not in data or "lessons" not in data["state"]:
+        await message.answer("❌ Не удалось загрузить уроки.")
+        return
+
+    all_lessons = data["state"]["lessons"]
+    now = datetime.now()
+    start_date = now.strftime("%Y-%m-%d")
+    end_date = (now + timedelta(days=days_count)).strftime("%Y-%m-%d")
+
+    lessons = [
+        l for l in all_lessons 
+        if start_date <= l.get("date", "") <= end_date and l.get("bookingStatus") == "open"
+    ]
+    lessons.sort(key=lambda x: (x.get("date", ""), x.get("start", "")))
+
+    if not lessons:
+        await message.answer(f"📋 {title}: доступных открытых уроков не найдено.")
+        return
+
+    # Группируем по дням
+    current_date = ""
+    for lesson in lessons[:25]:
+        lesson_date = lesson.get("date", "")
+        if lesson_date != current_date:
+            current_date = lesson_date
+            dt = datetime.strptime(lesson_date, "%Y-%m-%d")
+            weekday = WEEKDAYS[dt.weekday()]
+            await message.answer(f"📆 **{weekday}, {lesson_date}**", parse_mode="Markdown")
+
+        lesson_id = lesson.get("id")
+        name = lesson.get("title", "Урок")
+        start = lesson.get("start", "")
+        end = lesson.get("end", "")
+        cap = lesson.get("capacity", 0)
+        res = lesson.get("reservedPlaces", 0)
+        free = max(0, cap - res)
+
+        builder = InlineKeyboardBuilder()
+        builder.button(text="Записаться", callback_data=f"book:{lesson_id}")
+
+        text = f"🔹 **{name}**\n⏰ {start} - {end} | Свободно мест: {free}/{cap}"
+        await message.answer(text, reply_markup=builder.as_markup(), parse_mode="Markdown")
+
+@dp.message(F.text == "🎨 Мои записи")
+@dp.message(Command("my"))
+async def cmd_my(message: types.Message):
+    if not client.auth():
+        await message.answer("❌ Ошибка входа.")
         return
 
     data = client.get_state()
     if not data:
-        await message.answer("❌ Не удалось получить расписание.")
+        await message.answer("❌ Ошибка получения данных.")
         return
 
-    lessons = data.get("schedule") or data.get("lessons") or []
-    if not lessons and isinstance(data, dict):
-        for k, v in data.items():
-            if isinstance(v, list) and len(v) > 0:
-                lessons = v
-                break
+    my_student_id = client.student_id
+    bookings = data.get("state", {}).get("bookings", [])
+    lessons_dict = {l["id"]: l for l in data.get("state", {}).get("lessons", [])}
 
-    if not lessons:
-        await message.answer("📋 Занятий в расписании пока нет.")
+    active_bookings = [
+        b for b in bookings 
+        if b.get("studentId") == my_student_id and b.get("status") == "booked"
+    ]
+
+    if not active_bookings:
+        await message.answer(" У вас пока нет активных записей.")
         return
 
+    text = "🎨 **Ваши текущие записи:**\n\n"
+    for b in active_bookings:
+        lesson = lessons_dict.get(b.get("lessonId"), {})
+        name = lesson.get("title", "Занятие")
+        date = lesson.get("date", "")
+        time = lesson.get("start", "")
+        text += f"• **{name}** — {date} в {time}\n"
+
+    await message.answer(text, parse_mode="Markdown")
+
+# --- МЕНЮ НАСТРОЕК АВТОЗАПИСИ ---
+
+@dp.message(F.text == "⚙️ Настройки автозаписи")
+@dp.message(Command("settings"))
+async def cmd_settings(message: types.Message):
     builder = InlineKeyboardBuilder()
-    text = "📅 **Доступные уроки:**\n\n"
 
-    for lesson in lessons[:10]:
-        lesson_id = lesson.get("id") or lesson.get("_id") or lesson.get("lessonId")
-        name = lesson.get("title") or lesson.get("name") or "Урок"
-        date = lesson.get("date") or lesson.get("start") or ""
+    status_icon = "✅ ВКЛ" if user_settings.get("auto_book") else "❌ ВЫКЛ"
+    builder.button(text=f"Автозапись: {status_icon}", callback_data="toggle_autobook")
 
-        if lesson_id:
-            text += f"🔹 {name} ({date})\n"
-            builder.button(text=f"Записаться: {date[:10]}", callback_data=f"book:{lesson_id}")
+    # Кнопки любимых направлений
+    favorites = user_settings.get("favorites", [])
+    for topic in AVAILABLE_TOPICS:
+        icon = "✅" if topic in favorites else "▫️"
+        builder.button(text=f"{icon} {topic}", callback_data=f"fav:{topic}")
 
-    builder.adjust(1)
-    await message.answer(text, reply_markup=builder.as_markup())
+    builder.adjust(1, 2)
+    await message.answer(
+        "⚙️ **Настройки автозаписи:**\n\n"
+        "Нажмите на направление, чтобы включить/выключить его в список для автозаписи.\n"
+        "Когда откроется запись, бот автоматически перехватит выбранные уроки!",
+        reply_markup=builder.as_markup(),
+        parse_mode="Markdown"
+    )
+
+@dp.callback_query(F.data == "toggle_autobook")
+async def toggle_autobook(callback: types.CallbackQuery):
+    user_settings["auto_book"] = not user_settings.get("auto_book", True)
+    save_settings(user_settings)
+    await callback.answer("Статус изменен!")
+    await cmd_settings(callback.message)
+
+@dp.callback_query(F.data.startswith("fav:"))
+async def toggle_favorite(callback: types.CallbackQuery):
+    topic = callback.data.split(":")[1]
+    favs = user_settings.setdefault("favorites", [])
+    if topic in favs:
+        favs.remove(topic)
+    else:
+        favs.append(topic)
+    save_settings(user_settings)
+    await callback.answer(f"{topic} обновлен!")
+    await cmd_settings(callback.message)
 
 @dp.callback_query(F.data.startswith("book:"))
-async def process_booking(callback: types.CallbackQuery):
+async def manual_book(callback: types.CallbackQuery):
     lesson_id = callback.data.split(":")[1]
     await callback.answer("Записываю...")
     client.auth()
     if client.book(lesson_id):
-        await callback.message.answer(f"🎉 **Успех!** Записаны на `{lesson_id}`!")
+        await callback.message.reply(f"🎉 **Успешно!** Вы записаны на `{lesson_id}`!")
     else:
-        await callback.message.answer(f"⚠️ Не удалось записаться на `{lesson_id}`.")
+        await callback.message.reply(f"⚠️ Не удалось записаться на `{lesson_id}`. Возможно, места уже закончились.")
 
-# Пустышка-сервер, чтобы Render дал бесплатный тариф
+# --- ФОНОВЫЙ СНАЙПЕР АВТОЗАПИСИ ---
+
+async def sniper_loop():
+    """Каждые 5 минут проверяет появление новых слотов из списка избранных"""
+    while True:
+        try:
+            await asyncio.sleep(300) # 5 минут
+            if not user_settings.get("auto_book") or not user_settings.get("favorites"):
+                continue
+
+            chat_id = user_settings.get("chat_id")
+            if not chat_id:
+                continue
+
+            if not client.auth():
+                continue
+
+            data = client.get_state()
+            if not data:
+                continue
+
+            all_lessons = data.get("state", {}).get("lessons", [])
+            my_id = client.student_id
+            bookings = data.get("state", {}).get("bookings", [])
+            already_booked_ids = {
+                b.get("lessonId") for b in bookings 
+                if b.get("studentId") == my_id and b.get("status") == "booked"
+            }
+
+            now_str = datetime.now().strftime("%Y-%m-%d")
+            favorites = user_settings.get("favorites", [])
+
+            for lesson in all_lessons:
+                # Проверяем дату, статус и совпадение с любимыми темами
+                if lesson.get("date", "") >= now_str and lesson.get("bookingStatus") == "open":
+                    title = lesson.get("title", "")
+                    lesson_id = lesson.get("id")
+
+                    if any(fav.lower() in title.lower() for fav in favorites):
+                        if lesson_id not in already_booked_ids:
+                            # Места есть?
+                            free = lesson.get("capacity", 0) - lesson.get("reservedPlaces", 0)
+                            if free > 0:
+                                if client.book(lesson_id):
+                                    already_booked_ids.add(lesson_id)
+                                    await bot.send_message(
+                                        chat_id,
+                                        f"🎯 **АВТОЗАПИСЬ СРАБОТАЛА!**\n\n"
+                                        f"Записал вас на: **{title}**\n"
+                                        f"📅 Дата: `{lesson.get('date')}`\n"
+                                        f"⏰ Время: {lesson.get('start')} - {lesson.get('end')}",
+                                        parse_mode="Markdown"
+                                    )
+        except Exception as e:
+            logging.error(f"Sniper loop error: {e}")
+
+# Пустышка веб-сервер для бесплатного тарифа Render
 async def handle_ping(request):
     return web.Response(text="Bot is running!")
 
@@ -132,7 +341,8 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
-    print("🤖 Бот запущен!")
+    asyncio.create_task(sniper_loop()) # Запуск автоснайпера в фоне
+    print("🤖 Бот запущен со снайпером и настройками!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
